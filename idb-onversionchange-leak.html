@@ -28,8 +28,8 @@
           Click the buttons below to create leaked connections. Observe the memory increase for the browser process via Task Manager. Check the connections remaining open at <code>chrome://indexeddb-internals/#francoisdoray.github.io:443</code>.
         </p>
 
-        <div class="code-snippet" style="background: rgba(0, 0, 0, 0.3); padding: 15px; border-radius: 8px; border: 1px solid var(--border-color); margin: 1.5rem 0; overflow-x: auto;">
-          <pre style="margin: 0; font-family: monospace;"><code>const request = window.indexedDB.open(DB_NAME, 1);
+        <div class="code-snippet">
+          <pre><code>const request = window.indexedDB.open(DB_NAME, 1);
 
 request.onsuccess = (event) => {
   const db = event.target.result;
@@ -43,10 +43,10 @@ request.onsuccess = (event) => {
 };</code></pre>
         </div>
 
-        <div style="margin-top: 2rem; display: flex; gap: 10px;">
+        <div class="actions-row">
           <button id="singleBtn" class="btn">Leak Single Connection</button>
           <button id="startBtn" class="btn">Start Massive Leak (100/sec)</button>
-          <button id="stopBtn" class="btn" disabled>Stop Leak</button>
+          <button id="stopBtn" class="btn btn-secondary" disabled>Stop Leak</button>
         </div>
 
         <div class="status-panel">

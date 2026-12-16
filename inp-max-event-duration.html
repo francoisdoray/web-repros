@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fake Slow MaxEventDuration (INP) Repro</title>
+    <link rel="stylesheet" href="styles.css" />
+    <style>
+      /* Static styles only: no animations, transitions, or blinking carets. */
+      .controls {
+        display: flex;
+        gap: 1.25rem;
+        flex-wrap: wrap;
+        align-items: center;
+        padding: 1rem 1.25rem;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-md);
+        margin-bottom: 1.25rem;
+      }
+
+      .controls label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-size: 0.9rem;
+        color: var(--text-secondary);
+        font-weight: 500;
+      }
+
+      .dot-indicator {
+        display: inline-flex;
+        align-items: center;
+        font-size: 0.9rem;
+        color: var(--text-secondary);
+        font-weight: 500;
+      }
+
+      #unrelated-dot {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #94a3b8;
+        vertical-align: middle;
+        margin-left: 0.45rem;
+      }
+
+      .steps-list {
+        margin: 0.5rem 0 0 1.25rem;
+        padding: 0;
+        color: var(--text-secondary);
+        font-size: 0.925rem;
+      }
+
+      .steps-list li {
+        margin-bottom: 0.35rem;
+      }
+
+      #status {
+        margin-top: 1.25rem;
+        font-weight: 600;
+        font-size: 0.925rem;
+        padding: 0.85rem 1rem;
+        border-radius: var(--radius-md);
+        background: var(--accent-bg);
+        border: 1px solid var(--accent-border);
+        color: var(--accent-hover);
+      }
+
+      .log-section {
+        margin-top: 1.75rem;
+      }
+
+      .log-section h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1rem;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .log-section .log-subtitle {
+        font-weight: 400;
+        font-size: 0.875rem;
+        color: var(--text-secondary);
+      }
+
+      .table-wrapper {
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-md);
+        overflow-x: auto;
+      }
+
+      .table-wrapper table tr:last-child td {
+        border-bottom: none;
+      }
+
+      .slow {
+        color: var(--danger-color);
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body class="static-page">
+    <div class="container">
+      <a href="index.html" class="back-link">Back to Home</a>
+
+      <header>
+        <h1>Fake Slow <code>MaxEventDuration</code> (INP)</h1>
+        <p class="subtitle">
+          A <code>keyup</code> event with no visual update waits passively until
+          the next unrelated paint or no-op <code>requestAnimationFrame</code>,
+          inflating reported Event Timing / INP duration.
+        </p>
+      </header>
+
+      <section class="repro-container">
+        <div class="controls">
+          <label>
+            Idle wait before wakeup:
+            <select id="delay">
+              <option value="2000">2,000 ms</option>
+              <option value="5000" selected>5,000 ms</option>
+              <option value="10000">10,000 ms</option>
+            </select>
+          </label>
+          <label>
+            Wakeup trigger:
+            <select id="mode">
+              <option value="noop-raf" selected>
+                No-op requestAnimationFrame (COMMIT_NO_UPDATE)
+              </option>
+              <option value="unrelated-paint">
+                Unrelated DOM paint (toggles dot)
+              </option>
+            </select>
+          </label>
+          <span class="dot-indicator"
+            >Unrelated dot:<span id="unrelated-dot"></span
+          ></span>
+        </div>
+
+        <div class="info-box">
+          <h3>Steps to Reproduce</h3>
+          <ol class="steps-list">
+            <li>
+              Click anywhere on this page (not inside a dropdown) so it has
+              focus.
+            </li>
+            <li>
+              Hold any letter key (e.g. <code>A</code>) for ~0.2 s, then release
+              it.
+            </li>
+            <li>
+              <strong>Keep the mouse completely still and stay on this tab</strong>
+              for the chosen idle wait.
+            </li>
+            <li>
+              After the result row appears below, check
+              <code>chrome://histograms/#Blink.Responsiveness.UserInteraction.MaxEventDuration</code>
+              and
+              <code>chrome://histograms/#Blink.Responsiveness.PerAnimationFrame</code>
+              in another tab.
+            </li>
+          </ol>
+        </div>
+
+        <div id="status">
+          Ready. Click the page, hold a key briefly, release it, and wait.
+        </div>
+
+        <div class="log-section">
+          <h2>
+            Observed Event Timing entries
+            <span class="log-subtitle"
+              >(<code>PerformanceObserver</code>,
+              <code>durationThreshold: 16</code>)</span
+            >
+          </h2>
+          <div class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>interactionId</th>
+                  <th>Actual JS time (processingEnd &minus; processingStart)</th>
+                  <th>Reported duration (&approx; MaxEventDuration)</th>
+                </tr>
+              </thead>
+              <tbody id="log"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const statusEl = document.getElementById("status");
+      const logEl = document.getElementById("log");
+      const delayEl = document.getElementById("delay");
+      const modeEl = document.getElementById("mode");
+      const dotEl = document.getElementById("unrelated-dot");
+
+      let timerId = null;
+      let dotOn = false;
+      let pendingKeyup = false;
+
+      // 1. keydown updates the status banner so it paints immediately (~16 ms)
+      //    and advances WindowPerformance::current_frame_index_ to a new batch.
+      window.addEventListener("keydown", (e) => {
+        if (e.repeat) return;
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        pendingKeyup = false;
+        statusEl.textContent = `keydown (${e.key}) painted immediately. Now release the key and keep the mouse still for ${delayEl.value} ms...`;
+      });
+
+      // 2. keyup does ZERO visual/DOM work (actual JS time < 1 ms), so no
+      //    BeginMainFrame is scheduled while Event Timing's ReportTimeSwapPromise
+      //    waits passively. After `delayMs`, we wake up the compositor.
+      window.addEventListener("keyup", () => {
+        const delayMs = Number(delayEl.value);
+        const mode = modeEl.value;
+        pendingKeyup = true;
+        if (timerId !== null) clearTimeout(timerId);
+        timerId = setTimeout(() => {
+          timerId = null;
+          pendingKeyup = false;
+          if (mode === "noop-raf") {
+            // Schedules a BeginMainFrame with zero DOM/visual changes ->
+            // ProxyMain aborts with kFinishedNoUpdates (COMMIT_NO_UPDATE).
+            requestAnimationFrame(() => {});
+          } else {
+            // Simulates an unrelated visual change (e.g. blinking caret / clock).
+            dotOn = !dotOn;
+            dotEl.style.background = dotOn ? "#1d4ed8" : "#94a3b8";
+          }
+        }, delayMs);
+      });
+
+      // 3. Log entries ONLY after they flush (never mutate DOM while keyup is pending,
+      //    otherwise the log table update itself would paint and resolve keyup early).
+      const observer = new PerformanceObserver((list) => {
+        const entries = list.getEntries();
+        if (pendingKeyup) return;
+        for (const entry of entries) {
+          if (entry.name !== "keydown" && entry.name !== "keyup") continue;
+          const jsMs = (entry.processingEnd - entry.processingStart).toFixed(2);
+          const tr = document.createElement("tr");
+          const slowClass = entry.duration >= 1000 ? ' class="slow"' : "";
+          tr.innerHTML =
+            `<td><code>${entry.name}</code></td>` +
+            `<td>${entry.interactionId}</td>` +
+            `<td>${jsMs} ms</td>` +
+            `<td${slowClass}>${entry.duration} ms</td>`;
+          logEl.prepend(tr);
+        }
+      });
+      observer.observe({ type: "event", durationThreshold: 16, buffered: false });
+    </script>
+  </body>
+</html>

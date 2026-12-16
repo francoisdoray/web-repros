@@ -47,7 +47,7 @@
           >.
         </p>
 
-        <div style="margin-top: 2rem">
+        <div class="actions-row">
           <button id="startBtn" class="btn">Start Leaking</button>
           <button id="stopBtn" class="btn btn-secondary" disabled>Stop</button>
         </div>
@@ -89,7 +89,7 @@
         if (intervalId) return;
 
         statusTextEl.innerText = "Leaking...";
-        statusTextEl.style.color = "#ff7b72";
+        statusTextEl.style.color = "var(--danger-color)";
         startBtn.disabled = true;
         stopBtn.disabled = false;
 

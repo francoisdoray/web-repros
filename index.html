@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <meta
@@ -25,7 +25,7 @@
         </p>
       </header>
 
-      <h2 class="section-title">Active Repros <span class="count">5</span></h2>
+      <h2 class="section-title">Active Repros <span class="count">6</span></h2>
       <div class="repros-grid">
         <a href="blob-leak.html" class="card">
           <h2>Large Blob</h2>
@@ -63,6 +63,16 @@
           <p>
             Main frame jank and process storm caused by injecting 50 cross-site
             subframes all at once using github.io.
+          </p>
+          <div class="card-footer">View Repro</div>
+        </a>
+
+        <a href="inp-max-event-duration.html" class="card">
+          <h2>Fake Slow MaxEventDuration (INP)</h2>
+          <p>
+            A <code>keyup</code> event with no visual update reports the idle
+            wait until the next unrelated paint or no-op
+            <code>requestAnimationFrame</code>.
           </p>
           <div class="card-footer">View Repro</div>
         </a>
