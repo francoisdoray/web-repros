@@ -260,7 +260,10 @@
             '<td colspan="5">No entries with duration &ge; 16 ms observed (events likely flushed in &lt;16 ms).</td>';
           logEl.appendChild(tr);
         }
-        timelineEl.textContent = timeline.join("\n");
+        timelineEl.textContent =
+          `eventCounts: keydown=${performance.eventCounts.get("keydown")}, ` +
+          `keyup=${performance.eventCounts.get("keyup")}\n` +
+          timeline.join("\n");
         statusEl.textContent =
           `Done. Observed ${bufferedEntries.length} entry(ies) with duration >= 16 ms. ` +
           `Check chrome://histograms/#Blink.Responsiveness in another tab.`;
@@ -312,7 +315,6 @@
       const observer = new PerformanceObserver((list) => {
         const now = performance.now();
         for (const entry of list.getEntries()) {
-          if (entry.name !== "keydown" && entry.name !== "keyup") continue;
           const item = {
             name: entry.name,
             interactionId: entry.interactionId,
