@@ -9,7 +9,7 @@
       /* Static styles only: no animations, transitions, or blinking carets. */
       .controls {
         display: flex;
-        gap: 1.25rem;
+        gap: 1rem 1.25rem;
         flex-wrap: wrap;
         align-items: center;
         padding: 1rem 1.25rem;
@@ -99,6 +99,18 @@
         color: var(--danger-color);
         font-weight: 700;
       }
+
+      #timeline {
+        margin-top: 1rem;
+        background: var(--bg-subtle);
+        color: var(--text-primary);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-md);
+        padding: 0.85rem 1rem;
+        font-size: 0.8rem;
+        line-height: 1.5;
+        overflow-x: auto;
+      }
     </style>
   </head>
   <body class="static-page">
@@ -108,8 +120,8 @@
       <header>
         <h1>Fake Slow <code>MaxEventDuration</code> (INP)</h1>
         <p class="subtitle">
-          A <code>keyup</code> event with no visual update waits passively until
-          the next unrelated paint or no-op <code>requestAnimationFrame</code>,
+          A keyboard interaction with no visual update waits passively until the
+          next unrelated paint or no-op <code>requestAnimationFrame</code>,
           inflating reported Event Timing / INP duration.
         </p>
       </header>
@@ -117,7 +129,7 @@
       <section class="repro-container">
         <div class="controls">
           <label>
-            Idle wait before wakeup:
+            Idle wait:
             <select id="delay">
               <option value="2000">2,000 ms</option>
               <option value="5000" selected>5,000 ms</option>
@@ -125,8 +137,19 @@
             </select>
           </label>
           <label>
-            Wakeup trigger:
-            <select id="mode">
+            Keydown behavior:
+            <select id="kd-mode">
+              <option value="no-paint" selected>
+                No DOM change on keydown or keyup (cleanest)
+              </option>
+              <option value="paint-kd">
+                Paint on keydown, wait 1s before releasing key
+              </option>
+            </select>
+          </label>
+          <label>
+            Wakeup after wait:
+            <select id="wakeup">
               <option value="noop-raf" selected>
                 No-op requestAnimationFrame (COMMIT_NO_UPDATE)
               </option>
@@ -136,7 +159,7 @@
             </select>
           </label>
           <span class="dot-indicator"
-            >Unrelated dot:<span id="unrelated-dot"></span
+            >Dot:<span id="unrelated-dot"></span
           ></span>
         </div>
 
@@ -144,29 +167,27 @@
           <h3>Steps to Reproduce</h3>
           <ol class="steps-list">
             <li>
-              Click anywhere on this page (not inside a dropdown) so it has
-              focus.
+              Click empty space on this page so it has focus, then move your
+              hand off the mouse.
             </li>
             <li>
-              Hold any letter key (e.g. <code>A</code>) for ~0.2 s, then release
-              it.
+              Press and release a key (e.g. <code>A</code>). (In default mode,
+              nothing changes on screen on purpose!)
             </li>
             <li>
-              <strong>Keep the mouse completely still and stay on this tab</strong>
-              for the chosen idle wait.
+              <strong>Wait without moving the mouse or switching tabs</strong>
+              for the idle wait.
             </li>
             <li>
-              After the result row appears below, check
-              <code>chrome://histograms/#Blink.Responsiveness.UserInteraction.MaxEventDuration</code>
-              and
-              <code>chrome://histograms/#Blink.Responsiveness.PerAnimationFrame</code>
-              in another tab.
+              After the timer fires, the table and timeline below will populate
+              (zero DOM mutations happen during the wait).
             </li>
           </ol>
         </div>
 
         <div id="status">
-          Ready. Click the page, hold a key briefly, release it, and wait.
+          Ready. Click empty space, keep mouse still, press &amp; release A,
+          then wait 5 s.
         </div>
 
         <div class="log-section">
@@ -183,13 +204,15 @@
                 <tr>
                   <th>Event</th>
                   <th>interactionId</th>
-                  <th>Actual JS time (processingEnd &minus; processingStart)</th>
-                  <th>Reported duration (&approx; MaxEventDuration)</th>
+                  <th>Actual JS time</th>
+                  <th>Reported duration</th>
+                  <th>Observed at (offset from event start)</th>
                 </tr>
               </thead>
               <tbody id="log"></tbody>
             </table>
           </div>
+          <pre id="timeline">(timeline will appear here after the wakeup fires)</pre>
         </div>
       </section>
     </div>
@@ -197,65 +220,111 @@
     <script>
       const statusEl = document.getElementById("status");
       const logEl = document.getElementById("log");
+      const timelineEl = document.getElementById("timeline");
       const delayEl = document.getElementById("delay");
-      const modeEl = document.getElementById("mode");
+      const kdModeEl = document.getElementById("kd-mode");
+      const wakeupEl = document.getElementById("wakeup");
       const dotEl = document.getElementById("unrelated-dot");
 
       let timerId = null;
+      let renderTimerId = null;
       let dotOn = false;
-      let pendingKeyup = false;
+      let testStart = 0;
 
-      // 1. keydown updates the status banner so it paints immediately (~16 ms)
-      //    and advances WindowPerformance::current_frame_index_ to a new batch.
+      // Buffer EVERYTHING in memory during the test so neither keyup nor
+      // PerformanceObserver ever mutates the DOM and triggers an accidental paint.
+      const bufferedEntries = [];
+      const timeline = [];
+
+      function note(msg) {
+        const dt = testStart ? (performance.now() - testStart).toFixed(1) : "0.0";
+        timeline.push(`[+${dt} ms] ${msg}`);
+      }
+
+      function flushUI() {
+        logEl.innerHTML = "";
+        for (const item of bufferedEntries) {
+          const tr = document.createElement("tr");
+          const slowClass = item.duration >= 1000 ? ' class="slow"' : "";
+          tr.innerHTML =
+            `<td><code>${item.name}</code></td>` +
+            `<td>${item.interactionId}</td>` +
+            `<td>${item.jsMs} ms</td>` +
+            `<td${slowClass}>${item.duration} ms</td>` +
+            `<td>+${item.observedOffsetMs} ms</td>`;
+          logEl.appendChild(tr);
+        }
+        if (bufferedEntries.length === 0) {
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            '<td colspan="5">No entries with duration &ge; 16 ms observed (events likely flushed in &lt;16 ms).</td>';
+          logEl.appendChild(tr);
+        }
+        timelineEl.textContent = timeline.join("\n");
+        statusEl.textContent =
+          `Done. Observed ${bufferedEntries.length} entry(ies) with duration >= 16 ms. ` +
+          `Check chrome://histograms/#Blink.Responsiveness in another tab.`;
+      }
+
       window.addEventListener("keydown", (e) => {
         if (e.repeat) return;
-        if (timerId !== null) {
-          clearTimeout(timerId);
-          timerId = null;
+        if (timerId !== null) clearTimeout(timerId);
+        if (renderTimerId !== null) clearTimeout(renderTimerId);
+        bufferedEntries.length = 0;
+        timeline.length = 0;
+        testStart = performance.now();
+        note(`keydown (${e.key}) start (event.timeStamp=${e.timeStamp.toFixed(1)})`);
+
+        if (kdModeEl.value === "paint-kd") {
+          statusEl.textContent = `keydown (${e.key}) painted. Wait ~1 s, then release the key...`;
         }
-        pendingKeyup = false;
-        statusEl.textContent = `keydown (${e.key}) painted immediately. Now release the key and keep the mouse still for ${delayEl.value} ms...`;
       });
 
-      // 2. keyup does ZERO visual/DOM work (actual JS time < 1 ms), so no
-      //    BeginMainFrame is scheduled while Event Timing's ReportTimeSwapPromise
-      //    waits passively. After `delayMs`, we wake up the compositor.
-      window.addEventListener("keyup", () => {
+      window.addEventListener("keyup", (e) => {
         const delayMs = Number(delayEl.value);
-        const mode = modeEl.value;
-        pendingKeyup = true;
+        const wakeup = wakeupEl.value;
+        note(`keyup (${e.key}) start — scheduling ${delayMs} ms timer (${wakeup})`);
+
         if (timerId !== null) clearTimeout(timerId);
+        if (renderTimerId !== null) clearTimeout(renderTimerId);
+
         timerId = setTimeout(() => {
           timerId = null;
-          pendingKeyup = false;
-          if (mode === "noop-raf") {
-            // Schedules a BeginMainFrame with zero DOM/visual changes ->
-            // ProxyMain aborts with kFinishedNoUpdates (COMMIT_NO_UPDATE).
-            requestAnimationFrame(() => {});
+          note(`timer fired — triggering ${wakeup}`);
+          if (wakeup === "noop-raf") {
+            requestAnimationFrame(() => {
+              note("noop-raf callback ran (0 DOM mutations)");
+            });
           } else {
-            // Simulates an unrelated visual change (e.g. blinking caret / clock).
             dotOn = !dotOn;
             dotEl.style.background = dotOn ? "#1d4ed8" : "#94a3b8";
+            note("unrelated dot color toggled (dirty paint)");
           }
+          // Wait 250 ms after wakeup so the PerformanceObserver delivers before we render UI.
+          renderTimerId = setTimeout(() => {
+            renderTimerId = null;
+            note("rendering buffered results to DOM");
+            flushUI();
+          }, 250);
         }, delayMs);
       });
 
-      // 3. Log entries ONLY after they flush (never mutate DOM while keyup is pending,
-      //    otherwise the log table update itself would paint and resolve keyup early).
       const observer = new PerformanceObserver((list) => {
-        const entries = list.getEntries();
-        if (pendingKeyup) return;
-        for (const entry of entries) {
+        const now = performance.now();
+        for (const entry of list.getEntries()) {
           if (entry.name !== "keydown" && entry.name !== "keyup") continue;
-          const jsMs = (entry.processingEnd - entry.processingStart).toFixed(2);
-          const tr = document.createElement("tr");
-          const slowClass = entry.duration >= 1000 ? ' class="slow"' : "";
-          tr.innerHTML =
-            `<td><code>${entry.name}</code></td>` +
-            `<td>${entry.interactionId}</td>` +
-            `<td>${jsMs} ms</td>` +
-            `<td${slowClass}>${entry.duration} ms</td>`;
-          logEl.prepend(tr);
+          const item = {
+            name: entry.name,
+            interactionId: entry.interactionId,
+            jsMs: (entry.processingEnd - entry.processingStart).toFixed(2),
+            duration: entry.duration,
+            observedOffsetMs: (now - entry.startTime).toFixed(1),
+          };
+          bufferedEntries.push(item);
+          note(
+            `PerformanceObserver: ${item.name} id=${item.interactionId} ` +
+              `js=${item.jsMs}ms duration=${item.duration}ms`
+          );
         }
       });
       observer.observe({ type: "event", durationThreshold: 16, buffered: false });
